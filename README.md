@@ -15,7 +15,9 @@ A personal new-tab page for Brave (or any Chromium browser), built as a Manifest
 - **Web activity**: time spent per site (today / 7 days), tracked by the service worker from active-tab focus and idle state. Stored locally and pruned after 35 days.
 - **Bookmarks**: a collapsible bookmark tree with a filter across all bookmarks (`B` to focus), so you can hide the bookmark bar.
 - **Weather**: [Open-Meteo](https://open-meteo.com) (no API key). Uses your location or a city you set; cached for 30 minutes.
-- **Calendar**: month view (Monday first) with animated month changes. Days with a daily note are marked and open the note in Obsidian.
+- **Calendar**: today's date and up next on top, month grid below, Monday first, with animated month changes. Days with a daily note are marked and open the note in Obsidian. Optional read-only **Google Calendar** events from your calendar's secret iCal link: a dot on event days, a hover list, and the next two events. `+` opens Google's own pre-filled "new event" page for the selected day.
+- **News**: architecture headlines from RSS feeds (ArchDaily, Dezeen, designboom, World Architecture Community, The Architect's Newspaper, Plataforma Arquitectura, Metalocus, competitions.archi, IAAC Blog, MIT Architecture) and Myanmar news in English and Burmese (The Irrawaddy, Myanmar Now, DVB, BBC Burmese, RFA Burmese), with tabs for news / español / competitions / academic / myanmar. Refreshed every 6 hours or with ↻; a dot marks headlines that are new since your last visit.
+- **Countdown**: the next event shown big with ticking rolling digits, the others listed with days left. Add with `+` (e.g. `15/03/2027` or `15/03/2027 14:30`).
 - **World clock**: editable cities with mini analog faces, elastic hands, rolling digits and night tinting.
 - **Timer**: ring countdown with presets (5/15/25/50) or a typed time. Sends a browser notification when done, even with no tab open.
 
@@ -32,6 +34,7 @@ After changing `manifest.json` or `background.js`, click reload on the extension
 
 - Vault name and daily-notes folder: `VAULT_NAME` and `FOLDER` in `widgets.js` (`Daily`).
 - Greeting name: `onMinute()` in `script.js`.
+- Google Calendar: click the Google "G" on the calendar card and paste Google Calendar → Settings → your calendar → "Secret address in iCal format". Type `off` to disconnect.
 - Colours: the `--base-*` / `--accent-*` knobs at the top of `style.css`.
 
 ## files
@@ -44,6 +47,8 @@ After changing `manifest.json` or `background.js`, click reload on the extension
 | `script.js` | Master clock (`createTimer`), rolling digits, keyboard shortcuts |
 | `widgets.js` | Quick links, web activity, daily note, bookmarks |
 | `extras.js` | Weather, calendar, world clock, timer |
+| `news.js` | News feeds (edit `FEEDS` to change sources, and add the host to `manifest.json`) |
+| `countdown.js` | Countdowns |
 | `background.js` | Activity tracking and timer alarm/notification |
 | `assets/vendor/anime.umd.min.js` | anime.js v4.5.0 (MIT) |
 | `assets/pendule-ornamental.otf` | Pendule Ornamental font (Bleullama) |
@@ -51,4 +56,4 @@ After changing `manifest.json` or `background.js`, click reload on the extension
 
 ## privacy
 
-Everything stays in your browser: pins, activity, layout state and the vault folder handle. The only network requests go to Open-Meteo, for weather and city lookup.
+Everything stays in your browser: pins, activity, layout state and the vault folder handle. The only network requests go to Open-Meteo, for weather and city lookup; to BigDataCloud, once per location, to name your current city (coordinates rounded to about 1 km); to the news feeds listed above; and, if you connect it, to your own Google Calendar iCal link. That link is kept only in the browser's local storage, never in the code.

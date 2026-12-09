@@ -42,6 +42,23 @@ const Weather = (() => {
       p => res({ lat: +p.coords.latitude.toFixed(2), lon: +p.coords.longitude.toFixed(2), name: 'here' }),
       rej, { timeout: 8000, maximumAge: 3 * 3600e3 }));
 
+  // coords → city name via BigDataCloud's free client-side reverse geocoder (no key, CORS *).
+  // Cached per rounded location in localStorage.wx-place, so it's one call per place.
+  async function cityName(loc) {
+    const key = `${loc.lat},${loc.lon}`;
+    const cached = JSON.parse(localStorage.getItem('wx-place') || 'null');
+    if (cached?.key === key) return cached.name;
+    try {
+      const r = await fetch(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${loc.lat}&longitude=${loc.lon}&localityLanguage=en`,
+        { signal: AbortSignal.timeout(8000) });
+      const d = await r.json();
+      const name = (d.city || d.locality || d.principalSubdivision || '').toLowerCase();
+      if (!name) return 'here';
+      localStorage.setItem('wx-place', JSON.stringify({ key, name }));
+      return name;
+    } catch { return 'here'; }
+  }
+
   async function fetchWeather({ lat, lon }) {
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
       '&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day' +
@@ -81,6 +98,7 @@ const Weather = (() => {
     if (!loc) {
       try { loc = await geolocate(); }
       catch { placeBtn.textContent = 'set city'; return message('location unavailable. Click "set city".'); }
+      loc.name = await cityName(loc);
     }
     const key = `${loc.lat},${loc.lon}`;
     const cache = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
@@ -111,11 +129,177 @@ const Weather = (() => {
   return { load };
 })();
 
+// ==================== GOOGLE CALENDAR (secret iCal feed, read-only) ====================
+// The feed URL lives only in localStorage (never in the repo). Parsed events are
+// cached for 30 min. Recurrence support: DAILY / WEEKLY (+BYDAY) / MONTHLY (same
+// date) / YEARLY with INTERVAL, COUNT, UNTIL, EXDATE and moved instances.
+const GCal = (() => {
+  const URL_KEY = 'gcal-url', CACHE_KEY = 'gcal-cache', MAX_AGE = 30 * 60e3, DAY = 864e5;
+  const WD = { SU: 0, MO: 1, TU: 2, WE: 3, TH: 4, FR: 5, SA: 6 };
+  let events = [];   // [{s, e, allDay, title, rr, ex: [ymd], uid}]
+  let error = '';
+
+  const unesc = s => s.replace(/\\n/gi, ' ').replace(/\\([,;\\])/g, '$1');
+  // TZID wall times are read as local time (fine while the calendar's zone = system zone)
+  function parseDate(v) {
+    const m = v.match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?/);
+    if (!m) return null;
+    const [, y, mo, d, h, mi, s, z] = m;
+    if (h === undefined) return { t: new Date(+y, mo - 1, +d).getTime(), allDay: true };
+    return { t: z ? Date.UTC(+y, mo - 1, +d, +h, +mi, +s) : new Date(+y, mo - 1, +d, +h, +mi, +s).getTime(), allDay: false };
+  }
+
+  function parse(text) {
+    const out = [], moved = [];
+    let ev = null;
+    for (const line of text.replace(/\r?\n[ \t]/g, '').split(/\r?\n/)) {
+      if (line === 'BEGIN:VEVENT') { ev = { ex: [] }; continue; }
+      if (line === 'END:VEVENT') {
+        if (ev && ev.s != null && ev.status !== 'CANCELLED') out.push(ev);
+        if (ev?.rid) moved.push(ev);
+        ev = null; continue;
+      }
+      if (!ev) continue;
+      const i = line.indexOf(':'); if (i < 0) continue;
+      const name = line.slice(0, i).split(';')[0], val = line.slice(i + 1);
+      if (name === 'SUMMARY') ev.title = unesc(val);
+      else if (name === 'UID') ev.uid = val;
+      else if (name === 'STATUS') ev.status = val;
+      else if (name === 'RRULE') ev.rr = val;
+      else if (name === 'DTSTART') { const d = parseDate(val); if (d) { ev.s = d.t; ev.allDay = d.allDay; } }
+      else if (name === 'DTEND') { const d = parseDate(val); if (d) ev.e = d.t; }
+      else if (name === 'EXDATE') val.split(',').forEach(v => { const d = parseDate(v); if (d) ev.ex.push(ymd(new Date(d.t))); });
+      else if (name === 'RECURRENCE-ID') { const d = parseDate(val); if (d) ev.rid = ymd(new Date(d.t)); }
+    }
+    // a moved/cancelled single instance replaces that date of its series
+    for (const m of moved) out.find(e => e.rr && e.uid === m.uid)?.ex.push(m.rid);
+    // drop one-off events that ended over 60 days ago (keeps the cache small)
+    const cutoff = Date.now() - 60 * DAY;
+    return out.filter(e => e.rr || (e.e ?? e.s) > cutoff)
+      .map(({ s, e, allDay, title, rr, ex }) => ({ s, e, allDay, title, rr, ex }));
+  }
+
+  // start times of ev that fall in [from, to)
+  function occurrences(ev, from, to) {
+    if (!ev.rr) return ev.s >= from && ev.s < to ? [ev.s] : [];
+    const r = Object.fromEntries(ev.rr.split(';').map(p => p.split('=')));
+    const step = +(r.INTERVAL || 1), count = r.COUNT ? +r.COUNT : Infinity;
+    const until = r.UNTIL ? parseDate(r.UNTIL).t : Infinity;
+    const byDay = r.BYDAY && r.FREQ === 'WEEKLY' ? r.BYDAY.split(',').map(d => WD[d.slice(-2)]) : null;
+    const start = new Date(ev.s), out = [];
+    let n = 0;
+    for (let k = 0; k < 5000; k++) {
+      const base = new Date(start);
+      let cands;
+      if (r.FREQ === 'DAILY') { base.setDate(start.getDate() + k * step); cands = [base]; }
+      else if (r.FREQ === 'WEEKLY') {
+        base.setDate(start.getDate() + k * step * 7);
+        if (byDay) {
+          const mon = new Date(base); mon.setDate(base.getDate() - (base.getDay() + 6) % 7);
+          cands = byDay.map(d => { const c = new Date(mon); c.setDate(mon.getDate() + (d + 6) % 7); return c; }).sort((a, b) => a - b);
+        } else cands = [base];
+      }
+      else if (r.FREQ === 'MONTHLY') { base.setMonth(start.getMonth() + k * step); if (base.getDate() !== start.getDate()) continue; cands = [base]; }
+      else if (r.FREQ === 'YEARLY') { base.setFullYear(start.getFullYear() + k * step); cands = [base]; }
+      else return ev.s >= from && ev.s < to ? [ev.s] : [];
+      for (const c of cands) {
+        const t = c.getTime();
+        if (t < ev.s) continue;
+        if (t > until || n >= count || t >= to) return out;
+        n++;
+        if (t >= from && !ev.ex.includes(ymd(c))) out.push(t);
+      }
+    }
+    return out;
+  }
+
+  // Map ymd → [{t, allDay, title}] for [from, to); all-day events cover every day they span
+  function byDay(from, to) {
+    const map = new Map();
+    const add = (key, item) => (map.get(key) || map.set(key, []).get(key)).push(item);
+    for (const ev of events) {
+      const dur = ev.e != null ? ev.e - ev.s : (ev.allDay ? DAY : 0);
+      for (const t of occurrences(ev, from - Math.max(dur, 0), to)) {
+        const item = { t, allDay: ev.allDay, title: ev.title || '(no title)' };
+        if (!ev.allDay) { add(ymd(new Date(t)), item); continue; }
+        const days = Math.max(1, Math.round(dur / DAY));
+        for (let i = 0; i < days; i++) { const d = new Date(t); d.setDate(d.getDate() + i); add(ymd(d), item); }
+      }
+    }
+    for (const list of map.values()) list.sort((a, b) => (b.allDay - a.allDay) || a.t - b.t);
+    return map;
+  }
+
+  // next few events from now
+  function upcoming(n = 2) {
+    const now = Date.now(), today = ymd();
+    const seen = new Set(), out = [];
+    for (const [key, list] of [...byDay(now - DAY, now + 30 * DAY)].sort(([a], [b]) => a.localeCompare(b))) {
+      for (const it of list) {
+        if (key < today || (!it.allDay && it.t < now)) continue;
+        const id = it.title + it.t;
+        if (seen.has(id)) continue;   // multi-day event: list once
+        seen.add(id); out.push({ ...it, key });
+      }
+    }
+    return out.slice(0, n);
+  }
+
+  async function load(force = false) {
+    const url = localStorage.getItem(URL_KEY);
+    if (!url) { events = []; error = ''; return window.dispatchEvent(new Event('gcal')); }
+    const cache = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+    if (cache?.url === url) { events = cache.events; window.dispatchEvent(new Event('gcal')); }
+    if (!force && cache?.url === url && Date.now() - cache.at < MAX_AGE) return;
+    try {
+      const r = await fetch(url, { cache: 'no-store' });
+      if (!r.ok) throw new Error(r.status);
+      events = parse(await r.text());
+      error = '';
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ url, at: Date.now(), events }));
+    } catch {
+      error = HAS_EXT ? 'couldn\'t load google calendar' : 'google calendar needs the extension';
+    }
+    window.dispatchEvent(new Event('gcal'));
+  }
+
+  async function connect() {
+    const v = await ask({
+      title: 'google calendar',
+      placeholder: 'https://calendar.google.com/calendar/ical/…/basic.ics',
+      value: localStorage.getItem(URL_KEY) || '',
+      hint: 'Google Calendar → Settings → your calendar → "Secret address in iCal format". Type "off" to disconnect.',
+    });
+    if (v === null) return;
+    if (v.toLowerCase() === 'off') { localStorage.removeItem(URL_KEY); localStorage.removeItem(CACHE_KEY); return load(); }
+    if (!/^https:\/\/calendar\.google\.com\/calendar\/ical\//.test(v)) { error = 'that isn\'t a google calendar iCal link'; return window.dispatchEvent(new Event('gcal')); }
+    localStorage.setItem(URL_KEY, v);
+    load(true);
+  }
+
+  // Google's own pre-filled "new event" page (all-day on `key`; set the time there)
+  function addUrl(title, key) {
+    const d = new Date(+key.slice(0, 4), key.slice(4, 6) - 1, +key.slice(6));
+    d.setDate(d.getDate() + 1);
+    return 'https://calendar.google.com/calendar/render?action=TEMPLATE' +
+      `&text=${encodeURIComponent(title)}&dates=${key}/${ymd(d)}`;
+  }
+
+  return { load, connect, byDay, upcoming, addUrl,
+           connected: () => !!localStorage.getItem(URL_KEY), error: () => error };
+})();
+
 // ==================== CALENDAR ====================
 const Calendar = (() => {
   const el = document.getElementById('cal');
   const titleEl = document.getElementById('cal-title');
+  const nextEl = document.getElementById('cal-upnext');
+  const wdEl = document.getElementById('cal-wd');
+  const numEl = document.getElementById('cal-num');
   let view = new Date(); view.setDate(1);
+  let selected = ymd();   // day the "+" button adds to
+  const hm = t => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  const label = it => `${it.allDay ? 'all day' : hm(it.t)}  ${it.title}`;
 
   // dir: 0 = no animation (refresh), -1/1 = month change, 2 = jump to today
   function render(dir = 0) {
@@ -137,25 +321,70 @@ const Calendar = (() => {
     const today = ymd();
     const notes = window.noteDays || new Set();
     const y = view.getFullYear(), m = view.getMonth();
-    titleEl.textContent = view.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }).toLowerCase();
+    // month name only, year only when not the current year
+    const now = new Date();
+    titleEl.textContent = view.toLocaleDateString('en-GB', y === now.getFullYear() ? { month: 'long' } : { month: 'long', year: 'numeric' }).toLowerCase();
+    wdEl.textContent = now.toLocaleDateString('en-GB', { weekday: 'long' }).toLowerCase();
+    numEl.textContent = now.getDate();
 
     const first = (new Date(y, m, 1).getDay() + 6) % 7;      // Monday-first offset
     const start = new Date(y, m, 1 - first);
-    let html = ['mo', 'tu', 'we', 'th', 'fr', 'sa', 'su'].map(d => `<span class="cal-dow">${d}</span>`).join('');
+    const end = new Date(y, m, 42 - first);
+    const evs = GCal.byDay(start.getTime(), end.getTime());
+    let html = ['m', 't', 'w', 't', 'f', 's', 's'].map(d => `<span class="cal-dow">${d}</span>`).join('');
     for (let i = 0; i < 42; i++) {
       const d = new Date(start); d.setDate(start.getDate() + i);
       const key = ymd(d);
+      const list = evs.get(key);
       const cls = ['cal-day',
         d.getMonth() !== m && 'out',
         key === today && 'today',
+        key === selected && key !== today && 'sel',
         notes.has(key) && 'has-note',
+        list && 'has-event',
         (d.getDay() === 0 || d.getDay() === 6) && 'weekend'].filter(Boolean).join(' ');
+      // hover tooltip: events, then the note hint
+      const tip = esc([...(list || []).map(label), notes.has(key) && `open ${key}.md`].filter(Boolean).join('\n'));
       html += notes.has(key)
-        ? `<a class="${cls}" href="${Daily.obsidianUrl(key)}" title="open ${key}.md">${d.getDate()}</a>`
-        : `<span class="${cls}">${d.getDate()}</span>`;
+        ? `<a class="${cls}" data-day="${key}" href="${Daily.obsidianUrl(key)}" title="${tip}">${d.getDate()}</a>`
+        : `<span class="${cls}" data-day="${key}" title="${tip}">${d.getDate()}</span>`;
     }
     el.innerHTML = html;
+    drawNext();
   }
+
+  // line under the grid: next events, or a connect / error hint
+  function drawNext() {
+    const err = GCal.error();
+    if (err) { nextEl.innerHTML = `<button class="cal-link" data-act="connect">${esc(err)}</button>`; return; }
+    if (!GCal.connected()) { nextEl.innerHTML = '<button class="cal-link" data-act="connect">connect google calendar</button>'; return; }
+    const up = GCal.upcoming(2);
+    const today = ymd(), tmr = new Date(); tmr.setDate(tmr.getDate() + 1);
+    const day = k => k === today ? 'today' : k === ymd(tmr) ? 'tmrw'
+      : new Date(+k.slice(0, 4), k.slice(4, 6) - 1, +k.slice(6)).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric' }).toLowerCase();
+    // coloured bar, title, then day/time underneath
+    nextEl.innerHTML = up.length
+      ? up.map(it => `<div class="cal-ev"><i></i><div><b>${esc(it.title)}</b><span>${day(it.key)} · ${it.allDay ? 'all day' : hm(it.t)}</span></div></div>`).join('')
+      : '<p class="cal-none">no upcoming events</p>';
+  }
+
+  // click a plain day to choose where "+" adds; click the hint to connect
+  el.addEventListener('click', e => {
+    const d = e.target.closest('span.cal-day');
+    if (!d) return;
+    selected = d.dataset.day;
+    draw();
+  });
+  nextEl.addEventListener('click', e => { if (e.target.closest('[data-act="connect"]')) GCal.connect(); });
+
+  document.getElementById('cal-add').addEventListener('click', async () => {
+    const nice = new Date(+selected.slice(0, 4), selected.slice(4, 6) - 1, +selected.slice(6))
+      .toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }).toLowerCase();
+    const title = await ask({ title: 'new event', placeholder: 'what?', hint: `on ${nice}. Pick another day by clicking it. You set the time on Google's page.` });
+    if (title) window.open(GCal.addUrl(title, selected), '_blank');
+  });
+  document.getElementById('cal-gcal').addEventListener('click', () => GCal.connect());
+  window.addEventListener('gcal', () => draw());
 
   const shift = n => { view.setMonth(view.getMonth() + n); render(n); };
   document.getElementById('cal-prev').addEventListener('click', () => shift(-1));
@@ -274,8 +503,11 @@ const Timer = (() => {
   const card = document.querySelector('.area-timer');
   const display = document.getElementById('timer-display');
   const ring = document.getElementById('timer-ring');
-  const dot = document.getElementById('timer-dot');
   const status = document.getElementById('timer-status');
+  const elapsedEl = document.getElementById('timer-elapsed');
+  const pctEl = document.getElementById('timer-pct');
+  const bar = document.getElementById('timer-bar');
+  let rewind = null;       // anime.js animation while the ring refills
   let state = { endAt: null, remaining: 25 * 60e3, duration: 25 * 60e3 };
   let countdown = null;    // anime.js Timer instance while running
   let shownProgress = 0;   // ring progress currently drawn (0..1)
@@ -296,13 +528,17 @@ const Timer = (() => {
   function drawRing(p) {
     shownProgress = p;
     ring.style.strokeDashoffset = String(p * 100);
-    dot.setAttribute('transform', `rotate(${(1 - p) * 360} 50 50)`);
+    // readout, like the anime.js timer demo's currentTime / progress
+    elapsedEl.textContent = fmt(p * state.duration);
+    pctEl.textContent = `${Math.round(p * 100)}%`;
+    bar.style.transform = `scaleX(${p})`;
   }
 
   function paint(ms = left()) {
+    document.title = state.endAt ? `${fmt(ms)} · New Tab` : 'New Tab';
+    if (rewind) return;   // the rewind animation owns ring + digits
     if (document.activeElement !== display) display.value = fmt(ms);
     if (state.duration) drawRing(1 - ms / state.duration);
-    document.title = state.endAt ? `${fmt(ms)} · New Tab` : 'New Tab';
   }
 
   function setStatus() {
@@ -362,12 +598,19 @@ const Timer = (() => {
   function set(next) { state = next; store.set(state); sync(); }
 
   // animate the ring to a new full duration (preset / typed / reset)
+  // rewind: digits count up to the new time while the ring refills
   function setMinutes(ms) {
-    const from = shownProgress;
-    set({ endAt: null, remaining: ms, duration: ms });
-    const o = { p: from };
-    animate(o, { p: 0, duration: 600, ease: 'outExpo', onUpdate: () => drawRing(o.p) });
-    animate(display, { scale: [0.85, 1], opacity: [0.4, 1], duration: 400, ease: 'outBack(2)' });
+    const o = { p: shownProgress, ms: left() };
+    rewind?.cancel();
+    rewind = animate(o, {
+      p: 0, ms, duration: 700, ease: 'outExpo',
+      onUpdate: () => {
+        drawRing(o.p);
+        if (document.activeElement !== display) display.value = fmt(o.ms);
+      },
+      onComplete: () => { rewind = null; paint(); },
+    });
+    set({ endAt: null, remaining: ms, duration: ms });   // after: paint() now defers to rewind
   }
 
   document.getElementById('timer-presets').addEventListener('click', e => {
@@ -425,8 +668,9 @@ const Timer = (() => {
 // ==================== INIT ====================
 Weather.load();
 Calendar.render(0);
+GCal.load();
 WorldClock.build();
 Timer.load();
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) { Weather.load(); Calendar.render(0); }
+  if (!document.hidden) { Weather.load(); Calendar.render(0); GCal.load(); }
 });

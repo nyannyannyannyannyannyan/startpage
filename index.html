@@ -44,13 +44,16 @@
 					<div class="timer-ring">
 						<svg viewBox="0 0 100 100">
 							<circle class="ring-track" cx="50" cy="50" r="44"/>
-							<circle class="ring-fill" id="timer-ring" cx="50" cy="50" r="44" pathLength="100"/>
-							<circle class="ring-dot" id="timer-dot" cx="50" cy="6" r="3.5"/>
-						</svg>
+							<circle class="ring-fill" id="timer-ring" cx="50" cy="50" r="44" pathLength="100"/>						</svg>
 						<input class="timer-display" id="timer-display" value="25:00" title="click to type a time" spellcheck="false">
 					</div>
 					<div class="timer-side">
 						<div class="timer-status" id="timer-status">ready</div>
+						<div class="timer-meta">
+							<div class="timer-meta-row"><span>elapsed</span><b id="timer-elapsed">00:00</b></div>
+							<div class="timer-meta-row"><span>progress</span><b id="timer-pct">0%</b></div>
+							<div class="timer-bar"><i id="timer-bar"></i></div>
+						</div>
 						<div class="timer-btns">
 							<button class="round-btn" id="timer-start" title="start / pause">
 								<svg class="i-play" viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M7 4v16l13-8z"/></svg>
@@ -83,22 +86,41 @@
 			</section>
 
 			<!-- calendar -->
+			<!-- calendar: big date + up next on top, month grid below -->
 			<section class="card widget-card area-calendar">
-				<header class="widget-head">
-					<span class="widget-title" id="cal-title">month</span>
+				<div class="cal-top">
+					<div class="cal-date">
+						<span class="cal-wd" id="cal-wd">wednesday</span>
+						<span class="cal-num" id="cal-num">9</span>
+					</div>
+					<div class="cal-upnext" id="cal-upnext"></div>
+					<div class="cal-tools">
+						<button class="mini-btn" id="cal-add" title="add event to google calendar">+</button>
+						<button class="mini-btn gcal-btn" id="cal-gcal" title="google calendar link">
+							<svg viewBox="0 0 48 48" width="13" height="13" aria-hidden="true">
+								<path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+								<path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+								<path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+								<path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+							</svg>
+						</button>
+					</div>
+				</div>
+				<div class="cal-month">
+					<span class="cal-title" id="cal-title">december</span>
 					<div class="cal-nav">
 						<button class="mini-btn" id="cal-prev" title="previous month">‹</button>
-						<button class="mini-btn" id="cal-today" title="today">•</button>
+						<button class="mini-btn" id="cal-today" title="back to today">•</button>
 						<button class="mini-btn" id="cal-next" title="next month">›</button>
 					</div>
-				</header>
+				</div>
 				<div class="cal" id="cal"></div>
 			</section>
 
 			<!-- search -->
 			<section class="card search-card area-search">
 				<form class="search" action="https://www.google.com/search" method="GET">
-					<svg class="search-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+					<svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
 					<input type="text" name="q" class="search-input" placeholder="search the web…" autocomplete="off" autofocus>
 					<kbd>/</kbd>
 				</form>
@@ -129,6 +151,34 @@
 					<a class="widget-meta" id="daily-name" title="Open in Obsidian">yyyymmdd.md</a>
 				</header>
 				<div class="note" id="daily-body"></div>
+			</section>
+
+			<!-- architecture news (RSS) -->
+			<section class="card widget-card area-news">
+				<header class="widget-head">
+					<span class="widget-title">news</span>
+					<div class="news-head-right">
+						<div class="seg" id="news-tabs">
+							<button data-cat="all" class="on">all</button>
+							<button data-cat="news">news</button>
+							<button data-cat="es">español</button>
+							<button data-cat="comp">competitions</button>
+							<button data-cat="academic">academic</button>
+							<button data-cat="mm">myanmar</button>
+						</div>
+						<button class="mini-btn" id="news-refresh" title="refresh now">↻</button>
+					</div>
+				</header>
+				<ol class="news-list" id="news-list"></ol>
+			</section>
+
+			<!-- countdown: next event big + ticking, the rest listed -->
+			<section class="card widget-card area-countdown">
+				<header class="widget-head">
+					<span class="widget-title">countdown</span>
+					<button class="mini-btn" id="cd-add" title="add a countdown">+</button>
+				</header>
+				<div class="cd-body" id="cd-body"></div>
 			</section>
 
 			<!-- bookmarks -->
@@ -172,5 +222,7 @@
 		<script src="script.js"></script>
 		<script src="widgets.js"></script>
 		<script src="extras.js"></script>
+		<script src="news.js"></script>
+		<script src="countdown.js"></script>
 	</body>
 </html>

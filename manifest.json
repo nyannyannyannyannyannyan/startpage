@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Startpage",
-  "version": "0.5.0",
-  "description": "Personal new-tab startpage themed after Obsidian Primary.",
+  "version": "0.8.0",
+  "description": "Personal new-tab startpage themed after Obsidian Minimal.",
   "icons": { "128": "assets/icon128.png" },
   "chrome_url_overrides": {
     "newtab": "index.html"
@@ -13,5 +13,25 @@
   "permissions": [
     "storage", "tabs", "idle", "alarms", "favicon", "bookmarks", "topSites",
     "notifications", "geolocation"
+  ],
+  "host_permissions": [
+    "https://calendar.google.com/*",
+    "https://feeds.feedburner.com/*",
+    "https://www.dezeen.com/*",
+    "https://www.designboom.com/*",
+    "https://worldarchitecture.org/*",
+    "https://www.archpaper.com/*",
+    "https://www.plataformaarquitectura.cl/*",
+    "https://www.metalocus.es/*",
+    "https://competitions.archi/*",
+    "https://blog.iaac.net/*",
+    "https://architecture.mit.edu/*",
+    "https://www.irrawaddy.com/*",
+    "https://burma.irrawaddy.com/*",
+    "https://myanmar-now.org/*",
+    "https://english.dvb.no/*",
+    "https://burmese.dvb.no/*",
+    "https://feeds.bbci.co.uk/*",
+    "https://www.rfa.org/*"
   ]
 }
