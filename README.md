@@ -4,7 +4,7 @@ A personal new-tab page for Brave (or any Chromium browser), built as a Manifest
 
 ![startpage](assets/screenshot.png)
 
-<sub>The screenshot was rendered outside the extension, so the live widgets (bookmarks, activity, weather, daily note) show their empty states.</sub>
+<sub>The screenshot was rendered outside the extension, so the live widgets (bookmarks, activity, weather, daily note, news, calendar events, countdowns) show their empty states.</sub>
 
 ## features
 
